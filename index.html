@@ -45,7 +45,7 @@ small{color:var(--muted)}footer{text-align:center;color:var(--muted);padding:24p
 <div class="modal" id="modal" role="dialog" aria-modal="true">
 <div class="modalbox">
 <div class="modalhead"><h2 id="modalTitle">نشاطات المنظمة</h2><button class="ghost" id="closeModal">إغلاق ✕</button></div>
-<div class="filearea"><strong>استيراد ملف Word لنشاطات المنظمة</strong><p><small>يمكنك اختيار ملف بصيغة DOC أو DOCX</small></p><input type="file" id="fileInput" accept=".doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"><button class="primary" id="uploadBtn">استيراد الملف</button></div>
+<div class="filearea"><strong>استيراد ملفات Word وPDF لنشاطات المنظمة</strong><p><small>يمكنك اختيار ملف DOC أو DOCX أو PDF</small></p><input type="file" id="fileInput" accept=".doc,.docx,.pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf"><button class="primary" id="uploadBtn">استيراد الملف</button></div>
 <div id="files" class="filelist"></div>
 </div>
 </div>
@@ -138,11 +138,12 @@ async function printFileSet(title,files){
      sc.onload=resolve;sc.onerror=resolve;document.head.appendChild(sc);
    });
  }
- if(!window.mammoth){alert('تعذر تحميل محول Word. تحقق من الإنترنت. ملفات DOCX فقط مدعومة في الطباعة المباشرة.');return}
+ if(!window.mammoth && fileRecords.some(f=>f.name.split('.').pop().toLowerCase()==='docx')){alert('تعذر تحميل محول Word. تحقق من الإنترنت.');return}
  let htmlPieces=[];
  for(const f of fileRecords){
    const ext=f.name.split('.').pop().toLowerCase();
-   if(ext!=='docx'){htmlPieces.push('<section class="sheet"><h2>'+escapeHTML(f.orgName)+' — '+escapeHTML(f.name)+'</h2><p>الطباعة المباشرة تدعم DOCX فقط. يرجى حفظ ملف DOC بصيغة DOCX ثم استيراده مرة أخرى.</p></section>');continue}
+   if(ext==='pdf'){const url=URL.createObjectURL(f.blob);htmlPieces.push('<section class="sheet pdf-sheet"><h2>'+escapeHTML(f.orgName)+' — '+escapeHTML(f.name)+'</h2><iframe src="'+url+'" title="PDF" style="width:100%;height:95vh;border:0"></iframe></section>');continue}
+   if(ext!=='docx'){htmlPieces.push('<section class="sheet"><h2>'+escapeHTML(f.orgName)+' — '+escapeHTML(f.name)+'</h2><p>الطباعة المباشرة لهذا النوع غير مدعومة. افتح أو حمّل الملف للطباعة.</p></section>');continue}
    try{
      const result=await mammoth.convertToHtml({arrayBuffer:await f.blob.arrayBuffer()});
      htmlPieces.push('<section class="sheet"><h2>'+escapeHTML(f.orgName)+' — '+escapeHTML(f.name)+'</h2>'+result.value+'</section>');
@@ -177,7 +178,7 @@ async function renderFiles(){
  const del=document.createElement('button');del.className='danger';del.textContent='حذف الملف';del.onclick=async()=>{if(confirm('حذف الملف «'+f.name+'» من الأجهزة والسحابة؟')){try{if(f.cloudId)await cloudDeleteFile(f.cloudId);if(!f.cloudOnly&&f.id!==f.cloudId)await deleteFile(f.id);renderFiles();}catch(e){alert('تعذر حذف الملف: '+e.message)}}};
  if(!f.cloudOnly)actions.append(syncBtn);actions.append(download,printBtn,del);item.append(name,actions);list.append(item);});
 }
-document.getElementById('uploadBtn').onclick=async()=>{const input=document.getElementById('fileInput'),file=input.files[0];if(!file){alert('اختر ملف Word أولاً.');return}const ext=file.name.split('.').pop().toLowerCase();if(!['doc','docx'].includes(ext)){alert('الملفات المقبولة هي DOC وDOCX فقط.');return}const cloudId=makeCloudFileId();await transact('readwrite',s=>s.add({orgId:currentOrg,name:file.name,blob:file,createdAt:new Date().toISOString(),cloudId}));input.value='';await renderFiles();if(cloud){try{await cloudUploadFile(file,cloudId);alert('تم حفظ ملف Word على السحابة، ويمكن فتحه من الأجهزة الأخرى. ☁️');}catch(e){alert('تم حفظ الملف بهذا الجهاز، لكن فشل رفعه للسحابة: '+e.message);}}else{alert('تم حفظ الملف على هذا الجهاز فقط؛ Firebase غير متصل.');}};
+document.getElementById('uploadBtn').onclick=async()=>{const input=document.getElementById('fileInput'),file=input.files[0];if(!file){alert('اختر ملف Word أو PDF أولاً.');return}const ext=file.name.split('.').pop().toLowerCase();if(!['doc','docx','pdf'].includes(ext)){alert('الملفات المقبولة هي DOC وDOCX وPDF فقط.');return}const cloudId=makeCloudFileId();await transact('readwrite',s=>s.add({orgId:currentOrg,name:file.name,blob:file,createdAt:new Date().toISOString(),cloudId}));input.value='';await renderFiles();if(cloud){try{await cloudUploadFile(file,cloudId);alert('تم حفظ الملف على السحابة، ويمكن فتحه من الأجهزة الأخرى. ☁️');}catch(e){alert('تم حفظ الملف بهذا الجهاز، لكن فشل رفعه للسحابة: '+e.message);}}else{alert('تم حفظ الملف على هذا الجهاز فقط؛ Firebase غير متصل.');}};
 openDB().then(x=>{db=x;render();initCloud();}).catch(()=>alert('تعذر تشغيل التخزين. يرجى فتح الموقع باستخدام متصفح حديث.'));
 </script>
 </body>
