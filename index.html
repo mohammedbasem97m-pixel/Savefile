@@ -138,11 +138,19 @@ async function printFileSet(title,files){
      sc.onload=resolve;sc.onerror=resolve;document.head.appendChild(sc);
    });
  }
+ if(fileRecords.some(f=>f.name.split('.').pop().toLowerCase()==='pdf')&&!window.pdfjsLib){
+   await new Promise(resolve=>{const sc=document.createElement('script');sc.src='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';sc.onload=resolve;sc.onerror=resolve;document.head.appendChild(sc);});
+   if(window.pdfjsLib)pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+ }
  if(!window.mammoth && fileRecords.some(f=>f.name.split('.').pop().toLowerCase()==='docx')){alert('تعذر تحميل محول Word. تحقق من الإنترنت.');return}
  let htmlPieces=[];
  for(const f of fileRecords){
    const ext=f.name.split('.').pop().toLowerCase();
-   if(ext==='pdf'){const url=URL.createObjectURL(f.blob);htmlPieces.push('<section class="sheet pdf-sheet"><h2>'+escapeHTML(f.orgName)+' — '+escapeHTML(f.name)+'</h2><iframe src="'+url+'" title="PDF" style="width:100%;height:95vh;border:0"></iframe></section>');continue}
+   if(ext==='pdf'){
+     if(!window.pdfjsLib){htmlPieces.push('<section class="sheet"><h2>'+escapeHTML(f.orgName)+' — '+escapeHTML(f.name)+'</h2><p>تعذر تحميل قارئ PDF. تحقق من الإنترنت ثم أعد الطباعة.</p></section>');continue;}
+     try{const pdf=await pdfjsLib.getDocument({data:new Uint8Array(await f.blob.arrayBuffer())}).promise;let pageImgs=[];for(let pn=1;pn<=pdf.numPages;pn++){const page=await pdf.getPage(pn);const vp=page.getViewport({scale:1.35});const canvas=document.createElement('canvas');canvas.width=Math.ceil(vp.width);canvas.height=Math.ceil(vp.height);await page.render({canvasContext:canvas.getContext('2d'),viewport:vp}).promise;pageImgs.push(canvas.toDataURL('image/jpeg',0.88));}
+       htmlPieces.push('<section class="sheet pdf-sheet"><h2>'+escapeHTML(f.orgName)+' — '+escapeHTML(f.name)+'</h2><div class="pdf-pages">'+pageImgs.map(src=>'<img class="pdf-page" src="'+src+'">').join('')+'</div></section>');
+     }catch(err){htmlPieces.push('<section class="sheet"><h2>'+escapeHTML(f.orgName)+' — '+escapeHTML(f.name)+'</h2><p>تعذر قراءة ملف PDF: '+escapeHTML(err.message||'')+'</p></section>');}continue;}
    if(ext!=='docx'){htmlPieces.push('<section class="sheet"><h2>'+escapeHTML(f.orgName)+' — '+escapeHTML(f.name)+'</h2><p>الطباعة المباشرة لهذا النوع غير مدعومة. افتح أو حمّل الملف للطباعة.</p></section>');continue}
    try{
      const result=await mammoth.convertToHtml({arrayBuffer:await f.blob.arrayBuffer()});
@@ -152,10 +160,10 @@ async function printFileSet(title,files){
  const popup=window.open('','_blank');
  if(!popup){alert('يرجى السماح بالنوافذ المنبثقة للموقع حتى تظهر صفحة الطباعة.');return}
  popup.document.open();
- popup.document.write('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>'+escapeHTML(title)+'</title><style>body{font-family:Tahoma,Arial,sans-serif;color:#111;padding:18px;direction:rtl}h1{text-align:center;margin-bottom:25px}.sheet{page-break-after:always;break-after:page;padding-bottom:15px}.sheet:last-child{page-break-after:auto;break-after:auto}table{border-collapse:collapse;width:100%;max-width:100%;margin:12px 0}td,th{border:1px solid #555;padding:5px;vertical-align:top}p{white-space:normal}img{max-width:100%}ul,ol{padding-right:30px}@media print{body{padding:0} .sheet{page-break-after:always;break-after:page}}</style></head><body><h1>'+escapeHTML(title)+'</h1>'+htmlPieces.join('')+'</body></html>');
+ popup.document.write('<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="UTF-8"><title>'+escapeHTML(title)+'</title><style>@page{size:A4;margin:8mm}body{font-family:Tahoma,Arial,sans-serif;color:#111;padding:0;direction:rtl}h1{text-align:center;margin:0 0 10px}.sheet{height:276mm;max-height:276mm;overflow:hidden;page-break-after:always;break-after:page;padding:0 0 2mm}.sheet:last-child{page-break-after:auto;break-after:auto}table{border-collapse:collapse;width:100%;max-width:100%;margin:5px 0;table-layout:fixed}td,th{border:1px solid #555;padding:3px;vertical-align:top;overflow-wrap:anywhere}p{white-space:normal;margin:4px 0}img{max-width:100%;height:auto}ul,ol{padding-right:20px;margin:4px 0}.pdf-pages{height:265mm;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:1mm;overflow:hidden}.pdf-page{display:block;width:auto;max-width:100%;max-height:calc(265mm / var(--pdf-count,1));object-fit:contain;flex:1 1 0;min-height:0}.pdf-sheet h2{font-size:12pt;margin:0 0 2mm}@media print{body{padding:0}.sheet{height:276mm;page-break-after:always;break-after:page}}</style></head><body><h1>'+escapeHTML(title)+'</h1>'+htmlPieces.join('')+'</body></html>');
  popup.document.close();
- popup.onload=()=>setTimeout(()=>{popup.focus();popup.print();},500);
- setTimeout(()=>{if(popup.document.readyState==='complete'){popup.focus();popup.print();}},1200);
+ popup.onload=()=>setTimeout(()=>{popup.focus();popup.print();},900);
+ setTimeout(()=>{if(popup.document.readyState==='complete'){popup.focus();popup.print();}},1800);
 }
 function editOrg(id){const o=orgs.find(x=>x.id===id);if(!o)return;const name=prompt('اكتب الاسم الجديد للمنظمة:',o.name);if(name===null)return;if(!name.trim()){alert('الاسم لا يمكن أن يكون فارغاً.');return}o.name=name.trim();saveOrgs();render();cloudSetOrg(o).catch(e=>alert('تم التعديل محلياً لكن تعذرت المزامنة: '+e.message));}
 async function removeOrg(id){const o=orgs.find(x=>x.id===id);if(!o)return;if(!confirm('هل تريد حذف منظمة «'+o.name+'» وجميع ملفات نشاطاتها؟'))return;orgs=orgs.filter(x=>x.id!==id);saveOrgs();await cloudDeleteOrg(id).catch(e=>alert('حذف محلياً لكن تعذر حذفها من السحابة: '+e.message));const files=await getAllFiles();await Promise.all(files.filter(f=>f.orgId===id).map(f=>deleteFile(f.id)));render();}
