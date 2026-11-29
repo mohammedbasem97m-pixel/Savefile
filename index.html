@@ -72,6 +72,23 @@ let cloud=null, cloudReady=false, orgs=JSON.parse(localStorage.getItem('orgActiv
 function saveOrgs(){localStorage.setItem('orgActivitiesList',JSON.stringify(orgs));}
 function cloudSetOrg(o){if(cloud) return cloud.collection('organizations').doc(String(o.id)).set({id:String(o.id),name:o.name,updatedAt:Date.now()}); return Promise.resolve();}
 function cloudDeleteOrg(id){if(cloud) return cloud.collection('organizations').doc(String(id)).delete(); return Promise.resolve();}
+
+const CLOUD_CHUNK_BYTES=500*1024; // safely below Firestore's 1 MiB document limit after Base64 encoding
+function makeCloudFileId(){return 'f_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,12);}
+function bytesToBase64(bytes){let binary='';const step=0x8000;for(let i=0;i<bytes.length;i+=step)binary+=String.fromCharCode(...bytes.subarray(i,i+step));return btoa(binary);}
+function base64ToBytes(b64){const binary=atob(b64),bytes=new Uint8Array(binary.length);for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);return bytes;}
+async function cloudUploadFile(file,cloudId){
+ if(!cloud)throw new Error('Firebase غير متصل');
+ const bytes=new Uint8Array(await file.arrayBuffer());const chunks=[];for(let i=0;i<bytes.length;i+=CLOUD_CHUNK_BYTES)chunks.push(bytes.subarray(i,i+CLOUD_CHUNK_BYTES));
+ const doc=cloud.collection('orgFiles').doc(cloudId);
+ await doc.set({cloudId,orgId:String(currentOrg),name:file.name,size:file.size,type:file.type||'application/octet-stream',createdAt:new Date().toISOString(),chunkCount:chunks.length,updatedAt:Date.now()});
+ for(let i=0;i<chunks.length;i++)await doc.collection('chunks').doc(String(i).padStart(6,'0')).set({index:i,data:bytesToBase64(chunks[i])});
+}
+async function cloudGetFile(meta){
+ const doc=cloud.collection('orgFiles').doc(meta.cloudId);const snap=await doc.collection('chunks').orderBy('index').get();const pieces=snap.docs.map(d=>base64ToBytes(d.data().data));const total=pieces.reduce((n,b)=>n+b.length,0),out=new Uint8Array(total);let pos=0;for(const b of pieces){out.set(b,pos);pos+=b.length;}return new File([out],meta.name,{type:meta.type||'application/octet-stream'});
+}
+async function cloudDeleteFile(cloudId){if(!cloud||!cloudId)return;const doc=cloud.collection('orgFiles').doc(cloudId);const chunks=await doc.collection('chunks').get();const batch=cloud.batch();chunks.docs.forEach(d=>batch.delete(d.ref));batch.delete(doc);await batch.commit();}
+async function cloudListFiles(orgId){if(!cloud)return[];const snap=await cloud.collection('orgFiles').where('orgId','==',String(orgId)).get();return snap.docs.map(d=>d.data());}
 async function initCloud(){
   try{
     if(!window.firebase){throw new Error('Firebase SDK unavailable');}
@@ -143,8 +160,22 @@ async function removeOrg(id){const o=orgs.find(x=>x.id===id);if(!o)return;if(!co
 async function openActivities(id){currentOrg=id;const o=orgs.find(x=>x.id===id);document.getElementById('modalTitle').textContent='نشاطات: '+o.name;document.getElementById('modal').classList.add('show');document.getElementById('fileInput').value='';await renderFiles();}
 document.getElementById('closeModal').onclick=()=>document.getElementById('modal').classList.remove('show');
 document.getElementById('modal').addEventListener('click',e=>{if(e.target.id==='modal')e.target.classList.remove('show')});
-async function renderFiles(){const list=document.getElementById('files');list.innerHTML='';const all=await getAllFiles(),mine=all.filter(f=>f.orgId===currentOrg);if(!mine.length){list.innerHTML='<div class="empty">لم يتم استيراد ملفات لهذه المنظمة بعد.</div>';return}mine.forEach(f=>{const item=document.createElement('div');item.className='fileitem';const name=document.createElement('div');name.className='filename';name.textContent='📄 '+f.name;const actions=document.createElement('div');actions.className='fileactions';const download=document.createElement('button');download.className='secondary';download.textContent='تحميل / فتح';download.onclick=async()=>{const file=await getFile(f.id);const url=URL.createObjectURL(file.blob);const a=document.createElement('a');a.href=url;a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);};const printBtn=document.createElement('button');printBtn.className='primary';printBtn.textContent='طباعة الملف';printBtn.onclick=()=>printFileSet('نشاطات المنظمة', [f]);const del=document.createElement('button');del.className='danger';del.textContent='حذف الملف';del.onclick=async()=>{if(confirm('حذف الملف «'+f.name+'»؟')){await deleteFile(f.id);renderFiles();}};actions.append(download,printBtn,del);item.append(name,actions);list.append(item);});}
-document.getElementById('uploadBtn').onclick=async()=>{const input=document.getElementById('fileInput'),file=input.files[0];if(!file){alert('اختر ملف Word أولاً.');return}const ext=file.name.split('.').pop().toLowerCase();if(!['doc','docx'].includes(ext)){alert('الملفات المقبولة هي DOC وDOCX فقط.');return}await transact('readwrite',s=>s.add({orgId:currentOrg,name:file.name,blob:file,createdAt:new Date().toISOString()}));input.value='';await renderFiles();alert('تم استيراد الملف بنجاح.');};
+async function renderFiles(){
+ const list=document.getElementById('files');list.innerHTML='';
+ let mine=(await getAllFiles()).filter(f=>String(f.orgId)===String(currentOrg));
+ let remote=[];try{remote=await cloudListFiles(currentOrg);}catch(e){console.warn('Cloud files list error',e);}
+ // Display cloud files too; download/cache a cloud copy locally when user opens or prints it.
+ const seen=new Set(mine.map(f=>String(f.cloudId||f.id)));
+ remote.forEach(r=>{if(!seen.has(String(r.cloudId)))mine.push({...r,cloudOnly:true,id:r.cloudId});});
+ if(!mine.length){list.innerHTML='<div class="empty">لم يتم استيراد ملفات لهذه المنظمة بعد.</div>';return}
+ mine.forEach(f=>{const item=document.createElement('div');item.className='fileitem';const name=document.createElement('div');name.className='filename';name.textContent='📄 '+f.name+(f.cloudId?' ☁️':'');const actions=document.createElement('div');actions.className='fileactions';
+ const ensureLocal=async()=>{let stored=null;if(!f.cloudOnly&&f.id!==f.cloudId){try{stored=await getFile(f.id);}catch{}}if(stored?.blob)return stored;if(f.cloudId&&cloud){const blob=await cloudGetFile(f);await transact('readwrite',s=>s.add({orgId:currentOrg,name:f.name,blob,createdAt:f.createdAt||new Date().toISOString(),cloudId:f.cloudId}));const refreshed=(await getAllFiles()).find(x=>x.cloudId===f.cloudId);return refreshed||{name:f.name,blob};}throw new Error('الملف غير متوفر محلياً أو بالسحابة');};
+ const download=document.createElement('button');download.className='secondary';download.textContent='تحميل / فتح';download.onclick=async()=>{try{const file=await ensureLocal();const url=URL.createObjectURL(file.blob);const a=document.createElement('a');a.href=url;a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000);}catch(e){alert('تعذر تنزيل الملف: '+e.message)}};
+ const printBtn=document.createElement('button');printBtn.className='primary';printBtn.textContent='طباعة الملف';printBtn.onclick=async()=>{try{const file=await ensureLocal();await printFileSet('نشاطات المنظمة',[file]);}catch(e){alert('تعذر فتح الملف للطباعة: '+e.message)}};
+ const del=document.createElement('button');del.className='danger';del.textContent='حذف الملف';del.onclick=async()=>{if(confirm('حذف الملف «'+f.name+'» من الأجهزة والسحابة؟')){try{if(f.cloudId)await cloudDeleteFile(f.cloudId);if(!f.cloudOnly&&f.id!==f.cloudId)await deleteFile(f.id);renderFiles();}catch(e){alert('تعذر حذف الملف: '+e.message)}}};
+ actions.append(download,printBtn,del);item.append(name,actions);list.append(item);});
+}
+document.getElementById('uploadBtn').onclick=async()=>{const input=document.getElementById('fileInput'),file=input.files[0];if(!file){alert('اختر ملف Word أولاً.');return}const ext=file.name.split('.').pop().toLowerCase();if(!['doc','docx'].includes(ext)){alert('الملفات المقبولة هي DOC وDOCX فقط.');return}const cloudId=makeCloudFileId();await transact('readwrite',s=>s.add({orgId:currentOrg,name:file.name,blob:file,createdAt:new Date().toISOString(),cloudId}));input.value='';await renderFiles();if(cloud){try{await cloudUploadFile(file,cloudId);alert('تم حفظ ملف Word على السحابة، ويمكن فتحه من الأجهزة الأخرى. ☁️');}catch(e){alert('تم حفظ الملف بهذا الجهاز، لكن فشل رفعه للسحابة: '+e.message);}}else{alert('تم حفظ الملف على هذا الجهاز فقط؛ Firebase غير متصل.');}};
 openDB().then(x=>{db=x;render();initCloud();}).catch(()=>alert('تعذر تشغيل التخزين. يرجى فتح الموقع باستخدام متصفح حديث.'));
 </script>
 </body>
